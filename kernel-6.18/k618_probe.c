@@ -18,8 +18,10 @@
 #include <linux/kthread.h>
 #include <linux/limits.h>
 #include <linux/math64.h>
+#include <linux/mnt_idmapping.h>
 #include <linux/module.h>
 #include <linux/namei.h>
+#include <linux/uidgid.h>
 #include <linux/notifier.h>
 #include <linux/panic_notifier.h>
 #include <linux/pid.h>
@@ -441,11 +443,55 @@ out:
 	pr_emerg("k618_probe: log seq %u: %zu bytes of log, to %llu\n", log_seq, len, pos);
 }
 
+static bool iorap_done;
+static bool iorap_logged;
+
+/*
+ * /dev/iorap_dev as the 18 Pro Max odm ueventd.rc sets it ("0666 system system"): this phone's
+ * odm ueventd.rc lacks that rule, leaving it 0600 root:root and making iorapd crash-loop on
+ * EACCES. Fix it here so rootless (KSU=0) builds work without KernelSU's init.rc hook.
+ */
+static void k618_fix_iorap_dev(void)
+{
+	struct path p;
+	struct inode *inode;
+	struct iattr attr;
+
+	if (iorap_done)
+		return;
+	if (kern_path("/dev/iorap_dev", LOOKUP_FOLLOW, &p))
+		return;
+	inode = d_inode(p.dentry);
+	if (inode && S_ISCHR(inode->i_mode)) {
+		if ((inode->i_mode & 0777) == 0666 &&
+		    uid_eq(inode->i_uid, KUIDT_INIT(1000)) &&
+		    gid_eq(inode->i_gid, KGIDT_INIT(1000))) {
+			if (log_file && local_clock() >= 60ULL * NSEC_PER_SEC)
+				iorap_done = true;
+		} else {
+			memset(&attr, 0, sizeof(attr));
+			attr.ia_valid = ATTR_UID | ATTR_GID | ATTR_MODE;
+			attr.ia_uid = KUIDT_INIT(1000);
+			attr.ia_gid = KGIDT_INIT(1000);
+			attr.ia_mode = (inode->i_mode & ~07777) | 0666;
+			inode_lock(inode);
+			if (!notify_change(&nop_mnt_idmap, p.dentry, &attr, NULL) &&
+			    !iorap_logged) {
+				iorap_logged = true;
+				pr_info("k618_probe: /dev/iorap_dev -> 0666 system:system\n");
+			}
+			inode_unlock(inode);
+		}
+	}
+	path_put(&p);
+}
+
 static void k618_log_work(struct work_struct *w);
 static DECLARE_DELAYED_WORK(k618_log_dw, k618_log_work);
 
 static void k618_log_work(struct work_struct *w)
 {
+	k618_fix_iorap_dev();
 	write_log();
 	/* Device compatibility. */
 	if (!log_file)

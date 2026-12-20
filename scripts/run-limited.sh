@@ -12,4 +12,6 @@ exec "${launcher[@]}" systemd-run --scope --quiet \
   --uid="$(id -u)" --gid="$(id -g)" \
   -p MemoryMax=12G -p MemoryHigh=10G -p MemorySwapMax=1G -p CPUQuota=400% \
   env BUILD_ROOT="$BUILD_ROOT" TAG="${TAG:-release}" JOBS="${JOBS:-4}" \
+  KSU="${KSU:-1}" ISHTAR_ORDER="${ISHTAR_ORDER:-0}" \
+  CONT_SPLASH="${CONT_SPLASH:-0}" BL_LEVEL="${BL_LEVEL-1200}" \
   bash "$here/cgroup-check.sh" bash "$here/$action.sh" "$@"

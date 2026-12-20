@@ -73,88 +73,105 @@ if ! grep -q 'k618: the handler of a domain' $IO; then
 fi
 
 
+KSU_ENABLE=${KSU:-1}
 KSU_REF=${KSU_REF:-0c0fdb960178fa12d80d6cbcfdcb6ad8be6a865d}
 # SUSFS v2.3.0 input from gki-android16-6.12. Its KernelSU patch and three kernel files
 # match public gki-android13-5.15 revision bd27d72 byte for byte.
 SUSFS_REF=${SUSFS_REF:-5e0b2b925865000ca7dce993ecf1d281ee312887}
 SUSFS_GIT=$K618/susfs4ksu
-KSU=$K618/KernelSU
-if [ ! -d $KSU/.git ]; then
-	src=$NB/ksu-look/KernelSU
-	[ -d $src/.git ] || src=https://github.com/tiann/KernelSU
-	git clone -q --no-checkout $src $KSU
-fi
-if [ ! -d $SUSFS_GIT/.git ]; then
-	git clone -q https://gitlab.com/simonpunk/susfs4ksu.git $SUSFS_GIT
-fi
-git -C $SUSFS_GIT cat-file -e "$SUSFS_REF^{commit}" 2>/dev/null \
-	|| git -C $SUSFS_GIT fetch -q https://gitlab.com/simonpunk/susfs4ksu.git gki-android16-6.12
-git -C $SUSFS_GIT cat-file -e "$SUSFS_REF^{commit}" || { echo "k618_gki: no susfs4ksu $SUSFS_REF"; exit 1; }
-# KernelSU: its commit, then SUSFS's patch, then the noksud switch -- from a clean checkout each time
-# the SUSFS patch is not there yet (it rewrites the file the switch goes into)
-if [ "$(git -C $KSU rev-parse HEAD 2>/dev/null)" != "$KSU_REF" ] || [ ! -f $KSU/kernel/Kbuild ] \
-	|| ! grep -q 'config KSU_SUSFS$' $KSU/kernel/Kconfig; then
-	git -C $KSU cat-file -e "$KSU_REF^{commit}" 2>/dev/null \
-		|| git -C $KSU fetch -q https://github.com/tiann/KernelSU $KSU_REF
-	git -C $KSU checkout -q -f $KSU_REF
-	git -C $SUSFS_GIT show $SUSFS_REF:kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch \
-		| (cd $KSU && patch -p1 --forward --no-backup-if-mismatch -s) \
-		|| { echo "k618_gki: SUSFS's KernelSU patch does not apply"; exit 1; }
-	echo "k618_gki: KernelSU $(git -C $KSU rev-parse --short HEAD) with SUSFS's KernelSU patch ($(git -C $SUSFS_GIT rev-parse --short $SUSFS_REF))"
-fi
-# SUSFS's selinux_hide.c tests two functions' addresses (`if (security_dump_masked_av_fn)`), declared
-# plain extern -- the kernel side always defines both, so the test is always true, and 6.18's GKI is
-# built with CONFIG_WERROR, where clang's -Wpointer-bool-conversion stops the build (5.15's is not).
-# Disable this warning only for that file; preserve the pinned upstream source.
-grep -q 'k618: SUSFS selinux_hide' $KSU/kernel/Kbuild \
-	|| printf '\n# k618: SUSFS selinux_hide tests addresses of functions the kernel always has (kernel-6.18/k618_gki.sh)\nCFLAGS_feature/selinux_hide.o += -Wno-pointer-bool-conversion\n' >> $KSU/kernel/Kbuild
-KI=$KSU/kernel/runtime/ksud_integration.c
-if ! grep -q 'k618: ksud not started' $KI; then
-	perl -0pi -e 's|#include <linux/stat.h>\n|#include <linux/stat.h>\n#include <linux/moduleparam.h>\n|' $KI
-	perl -0pi -e 's|(\nstatic bool is_init_rc\(struct file \*fp\)\n)|\n/* k618: kernelsu.noksud=1 -- init.rc gets no ksud lines, so ksud never starts (kernel-6.18/k618_gki.sh) */\nstatic bool ksu_k618_noksud;\nmodule_param_named(noksud, ksu_k618_noksud, bool, 0);\n$1|' $KI
-	perl -0pi -e 's|(        pr_info\("ksu_init_rc_hook is disabled\\n"\);\n    }\n)|$1    if (ksu_k618_noksud) {\n        pr_info("k618: ksud not started (noksud)\\n");\n        return;\n    }\n|' $KI
-	grep -q 'k618: ksud not started' $KI && grep -q 'module_param_named(noksud' $KI \
-		&& echo "k618_gki: KernelSU's noksud switch added" \
-		|| { echo "k618_gki: could not edit $KI"; exit 1; }
-fi
-# /dev/iorap_dev as the 18 Pro Max has it: its own odm ueventd.rc says "0666 system system". This
-# phone's odm, which the ROM keeps, has no such line, so ueventd leaves the node to root 0600 and the
-# ROM's iorapd (user system) exits on EACCES every few seconds -- and init, counting it as a component
-# that keeps crashing, runs flags_health_check, which clears the device_config flags.
-# The node's type (lb_device) is already the ROM's own. Owner and
-# mode only, as two lines of KernelSU's init.rc text ahead of ksud: init runs them at post-fs-data,
-# before iorapd (class main) first starts. kernelsu.noksud=1 keeps the whole text out, these too.
-if ! grep -q 'k618: iorap_dev' $KI; then
-	perl -0pi -e 's#(    "on post-fs-data\\n"\n    "    start logd\\n"\n)#$1    // k618: iorap_dev as the 18 Pro Max odm ueventd.rc has it (kernel-6.18/k618_gki.sh)\n    "    chown system system /dev/iorap_dev\\n"\n    "    chmod 0666 /dev/iorap_dev\\n"\n#' $KI
-	grep -q 'k618: iorap_dev' $KI && grep -q '"    chmod 0666 /dev/iorap_dev\\n"' $KI \
-		&& echo "k618_gki: /dev/iorap_dev's owner and mode in KernelSU's init.rc lines" \
-		|| { echo "k618_gki: could not edit $KI (iorap_dev)"; exit 1; }
-fi
-
-
+KSU_DIR=$K618/KernelSU
 SP=$K618_DIR/susfs/50_add_susfs_in_gki-android17-6.18.patch
-# applied once per version of the patch: a changed patch first has the files it touches taken back
-# from git (none of them is edited by anything else here; the three SUSFS sources are copied again)
-SP_SUM=$(sha1sum < $SP | cut -c1-16)-$(git -C $SUSFS_GIT rev-parse --short $SUSFS_REF)
 SP_STAMP=$W/common/.k618_susfs
-if [ "$(cat $SP_STAMP 2>/dev/null)" != "$SP_SUM" ]; then
-	for f in $(sed -n 's#^+++ b/##p' $SP); do
-		git -C $W/common ls-files --error-unmatch "$f" > /dev/null 2>&1 && git -C $W/common checkout -q -- "$f"
-	done
-	git -C $SUSFS_GIT show $SUSFS_REF:kernel_patches/fs/susfs.c > $W/common/fs/susfs.c
-	git -C $SUSFS_GIT show $SUSFS_REF:kernel_patches/include/linux/susfs.h > $W/common/include/linux/susfs.h
-	git -C $SUSFS_GIT show $SUSFS_REF:kernel_patches/include/linux/susfs_def.h > $W/common/include/linux/susfs_def.h
-	(cd $W/common && patch -p1 --forward --no-backup-if-mismatch -F0 -s --dry-run < $SP) \
-		|| { echo "k618_gki: $SP does not apply to $W/common"; exit 1; }
-	(cd $W/common && patch -p1 --forward --no-backup-if-mismatch -F0 -s < $SP)
-	echo "$SP_SUM" > $SP_STAMP
-	echo "k618_gki: SUSFS $(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' $W/common/include/linux/susfs.h) added ($(grep -c '^@@' $SP) hunks, $SP_SUM)"
+if [ "$KSU_ENABLE" = 1 ]; then
+	if [ ! -d $KSU_DIR/.git ]; then
+		src=$NB/ksu-look/KernelSU
+		[ -d $src/.git ] || src=https://github.com/tiann/KernelSU
+		git clone -q --no-checkout $src $KSU_DIR
+	fi
+	if [ ! -d $SUSFS_GIT/.git ]; then
+		git clone -q https://gitlab.com/simonpunk/susfs4ksu.git $SUSFS_GIT
+	fi
+	git -C $SUSFS_GIT cat-file -e "$SUSFS_REF^{commit}" 2>/dev/null \
+		|| git -C $SUSFS_GIT fetch -q https://gitlab.com/simonpunk/susfs4ksu.git gki-android16-6.12
+	git -C $SUSFS_GIT cat-file -e "$SUSFS_REF^{commit}" || { echo "k618_gki: no susfs4ksu $SUSFS_REF"; exit 1; }
+	# KernelSU: its commit, then SUSFS's patch, then the noksud switch -- from a clean checkout each time
+	# the SUSFS patch is not there yet (it rewrites the file the switch goes into)
+	if [ "$(git -C $KSU_DIR rev-parse HEAD 2>/dev/null)" != "$KSU_REF" ] || [ ! -f $KSU_DIR/kernel/Kbuild ] \
+		|| ! grep -q 'config KSU_SUSFS$' $KSU_DIR/kernel/Kconfig; then
+		git -C $KSU_DIR cat-file -e "$KSU_REF^{commit}" 2>/dev/null \
+			|| git -C $KSU_DIR fetch -q https://github.com/tiann/KernelSU $KSU_REF
+		git -C $KSU_DIR checkout -q -f $KSU_REF
+		git -C $SUSFS_GIT show $SUSFS_REF:kernel_patches/KernelSU/10_enable_susfs_for_ksu.patch \
+			| (cd $KSU_DIR && patch -p1 --forward --no-backup-if-mismatch -s) \
+			|| { echo "k618_gki: SUSFS's KernelSU patch does not apply"; exit 1; }
+		echo "k618_gki: KernelSU $(git -C $KSU_DIR rev-parse --short HEAD) with SUSFS's KernelSU patch ($(git -C $SUSFS_GIT rev-parse --short $SUSFS_REF))"
+	fi
+	# SUSFS's selinux_hide.c tests two functions' addresses (`if (security_dump_masked_av_fn)`), declared
+	# plain extern -- the kernel side always defines both, so the test is always true, and 6.18's GKI is
+	# built with CONFIG_WERROR, where clang's -Wpointer-bool-conversion stops the build (5.15's is not).
+	# Disable this warning only for that file; preserve the pinned upstream source.
+	grep -q 'k618: SUSFS selinux_hide' $KSU_DIR/kernel/Kbuild \
+		|| printf '\n# k618: SUSFS selinux_hide tests addresses of functions the kernel always has (kernel-6.18/k618_gki.sh)\nCFLAGS_feature/selinux_hide.o += -Wno-pointer-bool-conversion\n' >> $KSU_DIR/kernel/Kbuild
+	KI=$KSU_DIR/kernel/runtime/ksud_integration.c
+	if ! grep -q 'k618: ksud not started' $KI; then
+		perl -0pi -e 's|#include <linux/stat.h>\n|#include <linux/stat.h>\n#include <linux/moduleparam.h>\n|' $KI
+		perl -0pi -e 's|(\nstatic bool is_init_rc\(struct file \*fp\)\n)|\n/* k618: kernelsu.noksud=1 -- init.rc gets no ksud lines, so ksud never starts (kernel-6.18/k618_gki.sh) */\nstatic bool ksu_k618_noksud;\nmodule_param_named(noksud, ksu_k618_noksud, bool, 0);\n$1|' $KI
+		perl -0pi -e 's|(        pr_info\("ksu_init_rc_hook is disabled\\n"\);\n    }\n)|$1    if (ksu_k618_noksud) {\n        pr_info("k618: ksud not started (noksud)\\n");\n        return;\n    }\n|' $KI
+		grep -q 'k618: ksud not started' $KI && grep -q 'module_param_named(noksud' $KI \
+			&& echo "k618_gki: KernelSU's noksud switch added" \
+			|| { echo "k618_gki: could not edit $KI"; exit 1; }
+	fi
+	# /dev/iorap_dev as the 18 Pro Max has it: its own odm ueventd.rc says "0666 system system". This
+	# phone's odm, which the ROM keeps, has no such line, so ueventd leaves the node to root 0600 and the
+	# ROM's iorapd (user system) exits on EACCES every few seconds -- and init, counting it as a component
+	# that keeps crashing, runs flags_health_check, which clears the device_config flags.
+	# The node's type (lb_device) is already the ROM's own. Owner and
+	# mode only, as two lines of KernelSU's init.rc text ahead of ksud: init runs them at post-fs-data,
+	# before iorapd (class main) first starts. kernelsu.noksud=1 keeps the whole text out, these too.
+	if ! grep -q 'k618: iorap_dev' $KI; then
+		perl -0pi -e 's#(    "on post-fs-data\\n"\n    "    start logd\\n"\n)#$1    // k618: iorap_dev as the 18 Pro Max odm ueventd.rc has it (kernel-6.18/k618_gki.sh)\n    "    chown system system /dev/iorap_dev\\n"\n    "    chmod 0666 /dev/iorap_dev\\n"\n#' $KI
+		grep -q 'k618: iorap_dev' $KI && grep -q '"    chmod 0666 /dev/iorap_dev\\n"' $KI \
+			&& echo "k618_gki: /dev/iorap_dev's owner and mode in KernelSU's init.rc lines" \
+			|| { echo "k618_gki: could not edit $KI (iorap_dev)"; exit 1; }
+	fi
+
+	# applied once per version of the patch: a changed patch first has the files it touches taken back
+	# from git (none of them is edited by anything else here; the three SUSFS sources are copied again)
+	SP_SUM=$(sha1sum < $SP | cut -c1-16)-$(git -C $SUSFS_GIT rev-parse --short $SUSFS_REF)
+	if [ "$(cat $SP_STAMP 2>/dev/null)" != "$SP_SUM" ]; then
+		for f in $(sed -n 's#^+++ b/##p' $SP); do
+			git -C $W/common ls-files --error-unmatch "$f" > /dev/null 2>&1 && git -C $W/common checkout -q -- "$f"
+		done
+		git -C $SUSFS_GIT show $SUSFS_REF:kernel_patches/fs/susfs.c > $W/common/fs/susfs.c
+		git -C $SUSFS_GIT show $SUSFS_REF:kernel_patches/include/linux/susfs.h > $W/common/include/linux/susfs.h
+		git -C $SUSFS_GIT show $SUSFS_REF:kernel_patches/include/linux/susfs_def.h > $W/common/include/linux/susfs_def.h
+		(cd $W/common && patch -p1 --forward --no-backup-if-mismatch -F0 -s --dry-run < $SP) \
+			|| { echo "k618_gki: $SP does not apply to $W/common"; exit 1; }
+		(cd $W/common && patch -p1 --forward --no-backup-if-mismatch -F0 -s < $SP)
+		echo "$SP_SUM" > $SP_STAMP
+		echo "k618_gki: SUSFS $(sed -n 's/^#define SUSFS_VERSION "\(.*\)"/\1/p' $W/common/include/linux/susfs.h) added ($(grep -c '^@@' $SP) hunks, $SP_SUM)"
+	fi
+	ln -sfn $KSU_DIR/kernel $W/common/drivers/kernelsu
+	grep -q 'kernelsu/' $W/common/drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> $W/common/drivers/Makefile
+	grep -q 'drivers/kernelsu/Kconfig' $W/common/drivers/Kconfig \
+		|| perl -0pi -e 's|endmenu\s*\z|source "drivers/kernelsu/Kconfig"\n\nendmenu\n|' $W/common/drivers/Kconfig
+	grep -q 'drivers/kernelsu/Kconfig' $W/common/drivers/Kconfig || { echo "k618_gki: KernelSU not in drivers/Kconfig"; exit 1; }
+else
+	if [ -f $SP_STAMP ]; then
+		for f in $(sed -n 's#^+++ b/##p' $SP); do
+			git -C $W/common ls-files --error-unmatch "$f" > /dev/null 2>&1 && git -C $W/common checkout -q -- "$f"
+		done
+		rm -f $W/common/fs/susfs.c $W/common/include/linux/susfs.h $W/common/include/linux/susfs_def.h $SP_STAMP
+	fi
+	rm -f $W/common/drivers/kernelsu
+	if grep -q 'kernelsu/' $W/common/drivers/Makefile; then
+		sed -i '/kernelsu\//d' $W/common/drivers/Makefile
+	fi
+	if grep -q 'drivers/kernelsu/Kconfig' $W/common/drivers/Kconfig; then
+		sed -i '/drivers\/kernelsu\/Kconfig/d' $W/common/drivers/Kconfig
+	fi
+	echo "k618_gki: rootless mode (KSU=0) -- KernelSU and SUSFS omitted"
 fi
-ln -sfn $KSU/kernel $W/common/drivers/kernelsu
-grep -q 'kernelsu/' $W/common/drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> $W/common/drivers/Makefile
-grep -q 'drivers/kernelsu/Kconfig' $W/common/drivers/Kconfig \
-	|| perl -0pi -e 's|endmenu\s*\z|source "drivers/kernelsu/Kconfig"\n\nendmenu\n|' $W/common/drivers/Kconfig
-grep -q 'drivers/kernelsu/Kconfig' $W/common/drivers/Kconfig || { echo "k618_gki: KernelSU not in drivers/Kconfig"; exit 1; }
 
 
 python3 -I $K618_DIR/k618_ports.py $W/common || exit 1
@@ -168,12 +185,16 @@ $M gki_defconfig > $O/../gki-config.log 2>&1
 GKI_MODS="MTD MTD_BLKDEVS MTD_BLOCK MTD_OOPS MTD_BLOCK2MTD MTD_OF_PARTS QCOM_PMIC_GLINK
 	  UCSI_PMIC_GLINK USB_EHSET_TEST_FIXTURE IR_SPI IIO_BUFFER_CB STM_PROTO_BASIC"
 $W/common/scripts/config --file $O/.config $(for c in $GKI_MODS; do echo -n " -m $c"; done)
-$W/common/scripts/config --file $O/.config -e KSU
-# Enable the ten SUSFS features selected by this integration.
 SUSFS_CFG="KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME
 	   KSU_SUSFS_ENABLE_LOG KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
 	   KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP"
-$W/common/scripts/config --file $O/.config $(for c in $SUSFS_CFG; do echo -n " -e $c"; done)
+if [ "$KSU_ENABLE" = 1 ]; then
+	$W/common/scripts/config --file $O/.config -e KSU
+	# Enable the ten SUSFS features selected by this integration.
+	$W/common/scripts/config --file $O/.config $(for c in $SUSFS_CFG; do echo -n " -e $c"; done)
+else
+	$W/common/scripts/config --file $O/.config -d KSU -d KSU_SUSFS
+fi
 
 
 $W/common/scripts/config --file $O/.config --set-val LOG_BUF_SHIFT 17
@@ -196,8 +217,14 @@ for c in KFENCE_DEFERRABLE TMPFS_XATTR; do grep -q "^CONFIG_$c=y" $O/.config || 
 for c in CPU_FREQ_GOV_SUGOV_EXT CPUFREQ_TESTBENCH; do grep -q "^CONFIG_$c=y" $O/.config || echo "k618_gki: CONFIG_$c did not take"; done
 grep -q '^# CONFIG_STATIC_USERMODEHELPER is not set' $O/.config || echo "k618_gki: STATIC_USERMODEHELPER did not take"
 for c in $GKI_MODS; do grep -q "^CONFIG_$c=m" $O/.config || echo "k618_gki: CONFIG_$c did not take"; done
-grep -q '^CONFIG_KSU=y' $O/.config || echo "k618_gki: CONFIG_KSU did not take"
-for c in $SUSFS_CFG; do grep -q "^CONFIG_$c=y" $O/.config || echo "k618_gki: CONFIG_$c did not take"; done
+if [ "$KSU_ENABLE" = 1 ]; then
+	grep -q '^CONFIG_KSU=y' $O/.config || echo "k618_gki: CONFIG_KSU did not take"
+	for c in $SUSFS_CFG; do grep -q "^CONFIG_$c=y" $O/.config || echo "k618_gki: CONFIG_$c did not take"; done
+else
+	! grep -q '^CONFIG_KSU=y' $O/.config || { echo "k618_gki: CONFIG_KSU is still enabled"; exit 1; }
+	! grep -q '^CONFIG_KSU_SUSFS=y' $O/.config || { echo "k618_gki: CONFIG_KSU_SUSFS is still enabled"; exit 1; }
+	echo "k618_gki: verified rootless config (no CONFIG_KSU / CONFIG_KSU_SUSFS)"
+fi
 grep -E '^CONFIG_DRM_DISPLAY_(HELPER|DP_HELPER)=' $O/.config | tr '\n' ' '; echo
 $M rustavailable > $O/../gki-rust.log 2>&1 || { echo "rust not available:"; tail -5 $O/../gki-rust.log; }
 grep -E '^CONFIG_(RUST|GENDWARFKSYMS|MODVERSIONS|LTO_NONE|LTO_CLANG_THIN)=' $O/.config | tr '\n' ' '; echo

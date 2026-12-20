@@ -191,9 +191,15 @@ def firmware():
         unpack_modules(madrid / (name+'.img'), dest / name)
 
 
+def active_repositories():
+    if os.environ.get('KSU', '1') == '0':
+        return [item for item in SPEC['repositories'] if item['name'] not in ('KernelSU', 'SUSFS')]
+    return SPEC['repositories']
+
+
 def verify():
     report = {'repositories': [], 'partitions': [], 'xiaomi_modules': 0}
-    for item in SPEC['repositories']:
+    for item in active_repositories():
         path = ROOT / item['path']
         if item.get('target_tree'):
             if git(path, 'rev-parse', 'HEAD^{tree}', capture=True) != item['target_tree']:
@@ -225,8 +231,9 @@ def verify():
     bison_data = ROOT/'k618/ws/prebuilts/build-tools/common/bison/m4sugar/m4sugar.m4'
     if not bison_data.is_file() or bison_data.stat().st_size == 0:
         raise RuntimeError('Missing shared Bison data; rerun bootstrap --only sources')
-    if sha(PROJECT/'assets/qemu-user-static.deb') != SPEC['qemu']['sha256']:
-        raise RuntimeError('QEMU package hash mismatch')
+    if os.environ.get('SKIP_QEMU', '0') != '1':
+        if sha(PROJECT/'assets/qemu-user-static.deb') != SPEC['qemu']['sha256']:
+            raise RuntimeError('QEMU package hash mismatch')
     report['status'] = 'passed'
     (ROOT/'input-validation.json').write_text(json.dumps(report, indent=2)+'\n')
     print(f'INPUT VALIDATION PASSED: {len(report["repositories"])} repositories, '
@@ -250,11 +257,12 @@ def main():
         verify()
         return
     if args.only in ['sources', 'all']:
-        for item in SPEC['repositories']:
+        for item in active_repositories():
             print('[source] '+item['name'], flush=True)
             checkout(item)
         vendor_cache()
-        download(SPEC['qemu']['url'], PROJECT/'assets/qemu-user-static.deb', SPEC['qemu']['sha256'])
+        if os.environ.get('SKIP_QEMU', '0') != '1':
+            download(SPEC['qemu']['url'], PROJECT/'assets/qemu-user-static.deb', SPEC['qemu']['sha256'])
     if args.only in ['firmware', 'all']:
         for command in ['fsck.erofs', 'lz4', 'cpio']:
             if not shutil.which(command):

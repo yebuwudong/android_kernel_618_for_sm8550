@@ -67,7 +67,9 @@ CL="${CMDLINE:-log_buf_len=16M sysctl.kernel.panic_on_oops=0 printk.devkmsg=on s
 CL="$CL msm_drm.k618_cont_splash=${CONT_SPLASH:-0}"
 # ...and nothing sets this OLED panel's brightness without Xiaomi's own display extension, so the
 # driver sets a fixed level itself when the panel comes up (0 = leave it alone)
-CL="$CL msm_drm.k618_bl_level=${BL_LEVEL:-1200}"
+if [ -n "${BL_LEVEL-1200}" ] && [ "${BL_LEVEL-1200}" != 0 ]; then
+	CL="$CL msm_drm.k618_bl_level=${BL_LEVEL-1200}"
+fi
 
 
 [ "${KSU:-1}" = 1 ] && CL="$CL kernelsu.allow_shell=1"
@@ -259,7 +261,7 @@ fi
 [ -n "$S2" ] && TPMODS=${TPMODS:-1}		# a second-stage list needs the techpack modules in
 TPMODS="${TPMODS:-0}" GKIMODS="${GKIMODS:-zram zsmalloc rfkill libarc4 ${GKILOAD-tipc}}" PANICSIG=1 \
 	EXTRA="$EX" FIRST="$FI" LAST="$LA" OPTS="$PO" CMDLINE="$CL" STAGE2="$S2" \
-	BATCH="$BA" MADRIDMODS="$XM" BATCH_ONLY="$BO" \
+	BATCH="$BA" MADRIDMODS="$XM" BATCH_ONLY="$BO" ISHTAR_ORDER="${ISHTAR_ORDER:-0}" \
 	bash "$D/k618_bootimg.sh" "$@" || exit 1
 # Every versioned import of every module in the stage against its provider (another module of the
 # stage, or the kernel): a module whose import differs is refused at load. A module built against an

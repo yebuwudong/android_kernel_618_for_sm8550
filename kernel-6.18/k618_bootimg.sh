@@ -205,6 +205,46 @@ if stage2:
         pulled = [m for m in ordered if m not in in_batch]
         moved = sum(1 for i, m in enumerate([m for m in ordered if m in in_batch]) if m != in_batch[i])
         in_batch = ordered
+        if os.environ.get("ISHTAR_ORDER", "0") == "1":
+            # ishtar (Xiaomi 13 Ultra): uses ST NFC (stm_nfc_i2c), front-loads msm_drm and its
+            # dependencies for faster display bring-up, and loads PM8008 + VL53L5 before camera.
+            in_batch = [m for m in in_batch if m != "nxp-nci.ko"]
+            if "msm_drm.ko" in in_batch:
+                front_set = {"msm_drm.ko"}
+                stack = ["msm_drm.ko"]
+                while stack:
+                    cur = stack.pop()
+                    for dep in deps.get(cur, ()):
+                        if dep not in front_set:
+                            front_set.add(dep)
+                            stack.append(dep)
+                in_batch = [m for m in in_batch if m in front_set] + [m for m in in_batch if m not in front_set]
+            if "camera.ko" in in_batch:
+                suppliers = ["qcom-i2c-pmic.ko", "qcom_pm8008-regulator.ko", "stmvl53l5.ko"]
+                sup_set = set()
+                stack = [m for m in suppliers if m in in_batch]
+                while stack:
+                    cur = stack.pop()
+                    if cur not in sup_set:
+                        sup_set.add(cur)
+                        for dep in deps.get(cur, ()):
+                            if dep not in sup_set:
+                                stack.append(dep)
+                cam_idx = in_batch.index("camera.ko")
+                late_sups = [m for m in in_batch[cam_idx + 1:] if m in sup_set]
+                if late_sups:
+                    late_set = set(late_sups)
+                    in_batch = [m for m in in_batch if m not in late_set]
+                    cam_idx = in_batch.index("camera.ko")
+                    in_batch[cam_idx:cam_idx] = late_sups
+            # Sanity-check topological order after ishtar reordering.
+            loaded = set(in_init)
+            for m in in_batch:
+                missing = [d for d in deps.get(m, ()) if d not in loaded]
+                if missing:
+                    sys.exit(f"ISHTAR_ORDER: {m} placed before dependency {missing}")
+                loaded.add(m)
+            print("ishtar order: msm_drm front-loaded, PM8008/ToF before camera, nxp-nci dropped")
         open(f"{rd}/k618_batch.load", "w").write("".join(m + "\n" for m in in_batch))
         print(f"batch: {len(in_batch)} modules for k618_load (not in init's list), in dependency order: "
               f"{moved} moved, {len(pulled)} pulled in{(' (' + ' '.join(pulled) + ')') if pulled else ''}")

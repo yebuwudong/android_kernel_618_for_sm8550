@@ -8,7 +8,15 @@ JOBS=${JOBS:-4}
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo 'JOBS must be positive' >&2; exit 2; }
 TAG=${TAG:-release}
 [[ "$TAG" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo 'Invalid TAG' >&2; exit 2; }
-export TAG JOBS
+KSU=${KSU:-1}
+ISHTAR_ORDER=${ISHTAR_ORDER:-0}
+CONT_SPLASH=${CONT_SPLASH:-0}
+BL_LEVEL=${BL_LEVEL-1200}
+AK3_SYNC_CMDLINE=${AK3_SYNC_CMDLINE:-0}
+if [ "$KSU" != 1 ] || [ "$CONT_SPLASH" != 0 ] || [ "$BL_LEVEL" != 1200 ]; then
+	AK3_SYNC_CMDLINE=1
+fi
+export TAG JOBS KSU ISHTAR_ORDER CONT_SPLASH BL_LEVEL AK3_SYNC_CMDLINE
 . "$PROJECT_ROOT/profiles/default.env"
 mkdir -p "$PROJECT_ROOT/logs/$TAG" "$PROJECT_ROOT/dist/$TAG"
 LOGDIR="$PROJECT_ROOT/logs/$TAG"

@@ -1,0 +1,159 @@
+name: Build Xiaomi 13 Ultra 6.18 Kernel (Rootless)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ksu:
+        description: 'Build with built-in KernelSU + SUSFS (0 = rootless, 1 = built-in KSU)'
+        required: true
+        default: '0'
+        type: choice
+        options:
+          - '0'
+          - '1'
+      ishtar_order:
+        description: 'Xiaomi 13 Ultra (ishtar) batch order (msm_drm front, PM8008/ToF before camera, drop nxp-nci)'
+        required: true
+        default: '1'
+        type: choice
+        options:
+          - '1'
+          - '0'
+      cont_splash:
+        description: 'msm_drm.k618_cont_splash (1 = seamless flashed boot like ref-kylin, 0 = safe for fastboot boot)'
+        required: true
+        default: '1'
+        type: choice
+        options:
+          - '1'
+          - '0'
+      bl_level:
+        description: 'msm_drm.k618_bl_level (0 = omit, 1200 = default when cont_splash=0)'
+        required: true
+        default: '0'
+        type: string
+      tag:
+        description: 'Output tag name'
+        required: true
+        default: 'ishtar-rootless'
+        type: string
+
+concurrency:
+  group: k618-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      K618_LIMITS_VERIFIED: '1'
+      SKIP_QEMU: '1'
+      BUILD_ROOT: /home/runner/xiaomi13-k618-build
+      JOBS: '4'
+      KSU: ${{ inputs.ksu || '0' }}
+      ISHTAR_ORDER: ${{ inputs.ishtar_order || '1' }}
+      CONT_SPLASH: ${{ inputs.cont_splash || '1' }}
+      BL_LEVEL: ${{ inputs.bl_level || '0' }}
+      TAG: ${{ inputs.tag || 'ishtar-rootless' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free runner disk space
+        run: |
+          df -h
+          sudo rm -rf \
+            /usr/share/dotnet \
+            /opt/ghc \
+            /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL \
+            /usr/local/share/boost \
+            /usr/local/share/chromium \
+            /usr/local/lib/node_modules
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git python3 rsync make bc bison flex \
+            libssl-dev libelf-dev libncurses-dev zlib1g-dev \
+            cpio lz4 zstd kmod zip unzip file binutils \
+            util-linux pkg-config erofs-utils python3-zstandard
+          fsck.erofs --version || true
+          if ! fsck.erofs --version 2>&1 | grep -qi zstd || ! fsck.erofs --help 2>&1 | grep -q -- '--no-preserve'; then
+            echo "Building erofs-utils v1.8.5 for zstd + --no-preserve support..."
+            sudo apt-get install -y --no-install-recommends \
+              autoconf automake libtool uuid-dev liblz4-dev libzstd-dev liblzma-dev
+            git clone --depth=1 -b v1.8.5 \
+              https://git.kernel.org/pub/scm/linux/kernel/git/xiang/erofs-utils.git /tmp/erofs-utils
+            (
+              cd /tmp/erofs-utils
+              ./autogen.sh
+              ./configure --enable-lz4 --enable-lzma --with-libzstd --disable-fuse
+              make -j4
+              sudo make install
+            )
+            rm -rf /tmp/erofs-utils
+            hash -r
+            fsck.erofs --version
+          fi
+
+      - name: Bootstrap upstream sources and firmware inputs
+        run: |
+          bash scripts/bootstrap.sh
+          bash scripts/bootstrap.sh --check
+          df -h
+
+      - name: Build and verify kernel, boot.img, and AnyKernel3 zip
+        run: |
+          bash scripts/build.sh
+          df -h
+
+      - name: Verify rootless and ishtar output properties
+        run: |
+          echo "=== validation.json ==="
+          cat "dist/$TAG/validation.json"
+          echo "=== SHA256SUMS ==="
+          cat "dist/$TAG/SHA256SUMS"
+          if [ "$KSU" = 0 ]; then
+            if grep -q '^CONFIG_KSU=y' "dist/$TAG/kernel.config"; then
+              echo "ERROR: CONFIG_KSU=y found in rootless build!" >&2
+              exit 1
+            fi
+            if grep -q '^CONFIG_KSU_SUSFS=y' "dist/$TAG/kernel.config"; then
+              echo "ERROR: CONFIG_KSU_SUSFS=y found in rootless build!" >&2
+              exit 1
+            fi
+            echo "Confirmed: CONFIG_KSU and CONFIG_KSU_SUSFS are disabled."
+          fi
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaomi13-ultra-6.18-${{ env.TAG }}-${{ github.run_number }}
+          path: |
+            dist/${{ env.TAG }}/boot.img
+            dist/${{ env.TAG }}/nuwa-kernel-6.18-AnyKernel3.zip
+            dist/${{ env.TAG }}/nuwa-618-v5.zip
+            dist/${{ env.TAG }}/validation.json
+            dist/${{ env.TAG }}/SHA256SUMS
+            dist/${{ env.TAG }}/kernel.config
+            dist/${{ env.TAG }}/kernel.symvers
+            dist/${{ env.TAG }}/depmod.txt
+            dist/${{ env.TAG }}/first-stage-missing.txt
+          retention-days: 30
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs-${{ env.TAG }}-${{ github.run_number }}
+          path: |
+            logs/${{ env.TAG }}/
+            ${{ env.BUILD_ROOT }}/k618/*.log
+            ${{ env.BUILD_ROOT }}/k618/tp-log/*.log
+          if-no-files-found: ignore
+          retention-days: 7

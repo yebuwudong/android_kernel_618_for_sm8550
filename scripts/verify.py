@@ -51,11 +51,25 @@ def main():
     ramdisk = image[rdstart:rdstart + ramdisk_size]
     cmdline = image[44:1580].split(b'\0', 1)[0].decode()
     check(len(kernel) == kernel_size and len(ramdisk) == ramdisk_size, 'Truncated boot image')
+    ksu_enabled = os.environ.get('KSU', '1') != '0'
+    expected_ak3 = (project / 'tools/ak3/anykernel-618.sh').read_text(encoding='utf-8')
+    if (os.environ.get('AK3_SYNC_CMDLINE') == '1' or not ksu_enabled
+            or 'msm_drm.k618_cont_splash=0' not in cmdline.split()
+            or 'msm_drm.k618_bl_level=1200' not in cmdline.split()):
+        synced_lines = '\n'.join(cmdline.split())
+        expected_ak3, nsubs = re.subn(
+            r'k618_cmdline="\n.*?\n";',
+            f'k618_cmdline="\n{synced_lines}\n";',
+            expected_ak3,
+            count=1,
+            flags=re.S,
+        )
+        check(nsubs == 1, 'Failed to substitute k618_cmdline in anykernel-618.sh template')
     with zipfile.ZipFile(dist / 'nuwa-kernel-6.18-AnyKernel3.zip') as archive:
         check(archive.testzip() is None, 'AK3 zip CRC failure')
         check(archive.read('Image') == kernel, 'AK3 kernel differs from boot.img')
         check(archive.read('ramdisk-new.cpio.lz4') == ramdisk, 'AK3 ramdisk differs from boot.img')
-        check(archive.read('anykernel.sh') == (project / 'tools/ak3/anykernel-618.sh').read_bytes(), 'AK3 installer differs')
+        check(archive.read('anykernel.sh') == expected_ak3.encode('utf-8'), 'AK3 installer differs')
     with zipfile.ZipFile(dist / 'nuwa-618-v5.zip') as archive:
         check(archive.testzip() is None and 'module.prop' in archive.namelist(), 'Invalid tuning-module zip')
         expected = {str(p.relative_to(project / 'module/nuwa-618')): p.read_bytes()
@@ -158,14 +172,24 @@ def main():
                      'mismatches': 0, 'without_staged_provider': int(summary[4]),
                      'providers': 'staged modules and vmlinux'}
     config = (build / 'out-gki/.config').read_text()
-    for option in ('CONFIG_KSU=y', 'CONFIG_KSU_SUSFS=y', 'CONFIG_ZRAM_DEF_COMP="lz4"',
-                   'CONFIG_KFENCE_DEFERRABLE=y', 'CONFIG_TMPFS_XATTR=y',
-                   'CONFIG_CPU_FREQ_GOV_SUGOV_EXT=y',
-                   'CONFIG_RCU_LAZY=y', 'CONFIG_RCU_NOCB_CPU=y',
-                   'CONFIG_TCP_CONG_BBR=y', 'CONFIG_TCP_CONG_CUBIC=y',
-                   'CONFIG_NET_SCH_FQ=y', 'CONFIG_NET_SCH_FQ_CODEL=y',
-                   'CONFIG_DEFAULT_TCP_CONG="cubic"'):
-        check(option in config.splitlines(), f'Missing kernel option {option}')
+    config_lines = config.splitlines()
+    required_options = [
+        'CONFIG_ZRAM_DEF_COMP="lz4"',
+        'CONFIG_KFENCE_DEFERRABLE=y', 'CONFIG_TMPFS_XATTR=y',
+        'CONFIG_CPU_FREQ_GOV_SUGOV_EXT=y',
+        'CONFIG_RCU_LAZY=y', 'CONFIG_RCU_NOCB_CPU=y',
+        'CONFIG_TCP_CONG_BBR=y', 'CONFIG_TCP_CONG_CUBIC=y',
+        'CONFIG_NET_SCH_FQ=y', 'CONFIG_NET_SCH_FQ_CODEL=y',
+        'CONFIG_DEFAULT_TCP_CONG="cubic"',
+    ]
+    if ksu_enabled:
+        required_options = ['CONFIG_KSU=y', 'CONFIG_KSU_SUSFS=y'] + required_options
+    else:
+        check('CONFIG_KSU=y' not in config_lines, 'CONFIG_KSU=y unexpectedly enabled in rootless build')
+        check('CONFIG_KSU_SUSFS=y' not in config_lines, 'CONFIG_KSU_SUSFS=y unexpectedly enabled in rootless build')
+        check('kernelsu.allow_shell=1' not in cmdline.split(), 'kernelsu.allow_shell=1 unexpectedly present in rootless cmdline')
+    for option in required_options:
+        check(option in config_lines, f'Missing kernel option {option}')
     for argument in ('trace_buf_size=8K', 'rcu_nocbs=all', 'rcutree.enable_rcu_lazy=1'):
         check(argument in cmdline.split(), f'Missing boot argument {argument}')
     source = build / 'ws/common'
@@ -187,6 +211,7 @@ def main():
     check(all(feature_checks.values()), 'Missing configured source feature: ' + str(feature_checks))
     report = {
         'status': 'passed', 'kernel_release': release, 'boot_header': version,
+        'ksu_enabled': ksu_enabled,
         'kernel_bytes': kernel_size, 'ramdisk_bytes': ramdisk_size,
         'module_count': len(modules), 'versioned_imports_checked': imports_checked,
         'module_imports': stage_imports,

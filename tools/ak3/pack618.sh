@@ -27,7 +27,25 @@ esac
 # the install script sets the whole command line, so its list must be the image header's, item for
 # item and in order -- then the flashed header carries exactly the image's
 tr ' ' '\n' < "$w/cmdline.txt" | sed '/^$/d' > "$w/want.txt"
-awk '/^k618_cmdline="$/ {on = 1; next} on && /^";$/ {on = 0} on' "$here/anykernel-618.sh" | sed '/^$/d' > "$w/have.txt"
+ak3_script="$here/anykernel-618.sh"
+if [ "${AK3_SYNC_CMDLINE:-0}" = 1 ]; then
+	if grep -q -e '|' -e '&' -e '\\' -e '"' "$w/want.txt"; then
+		echo "::error::an item of boot image cmdline carries | & \\ or \", which the install script's sed cannot" >&2
+		exit 1
+	fi
+	python3 - "$ak3_script" "$w/want.txt" "$w/anykernel-618.sh" <<'PY'
+import re, sys
+from pathlib import Path
+src = Path(sys.argv[1]).read_text(encoding='utf-8')
+want = Path(sys.argv[2]).read_text(encoding='utf-8').strip()
+out, n = re.subn(r'k618_cmdline="\n.*?\n";', f'k618_cmdline="\n{want}\n";', src, count=1, flags=re.S)
+if n != 1:
+    raise SystemExit('pack618: failed to locate k618_cmdline block')
+Path(sys.argv[3]).write_text(out, encoding='utf-8')
+PY
+	ak3_script="$w/anykernel-618.sh"
+fi
+awk '/^k618_cmdline="$/ {on = 1; next} on && /^";$/ {on = 0} on' "$ak3_script" | sed '/^$/d' > "$w/have.txt"
 if grep -q -e '|' -e '&' -e '\\' -e '"' "$w/have.txt"; then
 	echo "::error::an item of k618_cmdline carries | & \\ or \", which the install script's sed cannot" >&2
 	exit 1
@@ -39,6 +57,6 @@ if ! diff -u "$w/want.txt" "$w/have.txt" > "$w/cmddiff.txt"; then
 fi
 echo "command line: $(wc -l < "$w/want.txt") items, the image's and anykernel-618.sh's the same, in order"
 
-AK3_INSTALL="$here/anykernel-618.sh" AK3_EXTRA="$w/img/ramdisk=ramdisk-new.cpio.lz4" bash "$here/pack.sh" "$w/img/kernel" "$out" ${3:+"$3"}
+AK3_INSTALL="$ak3_script" AK3_EXTRA="$w/img/ramdisk=ramdisk-new.cpio.lz4" bash "$here/pack.sh" "$w/img/kernel" "$out" ${3:+"$3"}
 echo "from $(basename "$img"): kernel $(stat -c %s "$w/img/kernel") B (sha256 $(sha256sum "$w/img/kernel" | cut -c1-16)), ramdisk $(stat -c %s "$w/img/ramdisk") B (lz4)"
 unzip -l "$out" | grep -E "Image|ramdisk-new" | sed 's/^/  /'

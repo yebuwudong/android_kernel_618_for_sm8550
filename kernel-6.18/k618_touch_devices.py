@@ -122,6 +122,24 @@ EDITS = [
      "\n"
      "static int fts_ts_check_panel(struct device_node *np)\n{\n"),
     ("fts_spi/fts.c",
+     "\t/* Touch Game Mode Switch */\n"
+     "\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][GET_MAX_VALUE] = 1;\n"
+     "\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][GET_MIN_VALUE] = 0;\n"
+     "\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][GET_DEF_VALUE] = 0;\n",
+     "\t/* Touch Game Mode Switch */\n"
+     "\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][GET_MAX_VALUE] = 1;\n"
+     "\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][GET_MIN_VALUE] = 0;\n"
+     "\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][GET_DEF_VALUE] = 0;\n"
+     "\t/* k618 devices: 13 Ultra (M1) guard against invalid initial game mode */\n"
+     "\tif (bdata && bdata->default_fw_name &&\n"
+     "\t    !strcmp(bdata->default_fw_name, \"st_fts_m1.ftb\") &&\n"
+     "\t    xiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][GET_CUR_VALUE] > 1) {\n"
+     "\t\tlogError(1, \"%s k618: M1 invalid initial game mode %d, using normal mode\\n\",\n"
+     "\t\t\t tag, xiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][GET_CUR_VALUE]);\n"
+     "\t\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][GET_CUR_VALUE] = 0;\n"
+     "\t\txiaomi_touch_interfaces.touch_mode[Touch_Game_Mode][SET_CUR_VALUE] = 0;\n"
+     "\t}\n"),
+    ("fts_spi/fts.c",
      "\t\t} else {\n\t\t\tactive_panel = NULL;\n\t\t}\n\t}\n\n\treturn PTR_ERR(panel);\n}\n",
      "\t\t} else {\n\t\t\tactive_panel = NULL;\n\t\t}\n\t}\n\n"
      "\tactive_panel = k618_registered_panel();\t/* k618 devices */\n"
