@@ -3205,12 +3205,30 @@ static int k618_set_feature(int disp_id, u32 feature_id, int val)
 static u32 k618_max_clone(int id)
 {
 	struct dsi_display *d = g_mi && disp_ok(id) ? g_mi->disp[id] : NULL;
+	struct device_node *np;
+	static u32 dt_seen;
 	u32 v = 0xfff;
 
 	if (max_brightness_clone)
 		return max_brightness_clone;
-	if (d && d->panel && d->panel->panel_of_node)
+	if (d && d->panel && d->panel->panel_of_node) {
 		of_property_read_u32(d->panel->panel_of_node, "mi,max-brightness-clone", &v);
+		return v;
+	}
+	/*
+	 * the composer reads this node once at its own init, before the panel binds (the display
+	 * is attached from dsi_display_enable, in the continuous-splash path): take the value from
+	 * the DT node that carries the property, or it caches the 0xfff fallback as the maximum
+	 * and every brightness_clone write is cut in half (0xfff instead of 0x3fff, 1023 of 2047)
+	 */
+	if (dt_seen)
+		return dt_seen;
+	np = of_find_node_with_property(NULL, "mi,max-brightness-clone");
+	if (np) {
+		of_property_read_u32(np, "mi,max-brightness-clone", &v);
+		of_node_put(np);
+		dt_seen = v;
+	}
 	return v;
 }
 
