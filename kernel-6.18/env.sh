@@ -12,3 +12,10 @@ S=$K618/soc
 R=$W/prebuilts/rust-toolchain/linux-x86/1.91.1.p3
 CLANG=$W/prebuilts/clang/host/linux-x86/clang-r584948c/bin
 TOOLS=$W/prebuilts/kernel-build-tools/linux_musl-x86/bin
+# bindgen loads libclang at run time and looks at LIBCLANG_PATH first. Without this a host with
+# its own LLVM -- Ubuntu 24.04's clang 18, which GitHub's runners have -- is what bindgen gets,
+# and it rejects the newer warning flags the kernel's bindgen run passes, so the Rust bindings
+# never generate. Keep bindgen on the same clang the kernel is built with.
+LIBCLANG_PATH=${CLANG%/bin}/lib
+LD_LIBRARY_PATH=$LIBCLANG_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export LIBCLANG_PATH LD_LIBRARY_PATH
